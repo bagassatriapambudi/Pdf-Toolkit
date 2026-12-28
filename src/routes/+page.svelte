@@ -730,14 +730,16 @@
 	}}
 />
 
-<div class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
-	<header class="mb-6 text-center">
-		<h1 class="text-3xl font-bold tracking-tight text-slate-900">PDF Toolkit</h1>
-		<p class="mt-2 text-sm text-slate-600">
-			Merge, split, rotate, reorder PDFs, and convert images to PDF directly in your browser. 100%
-			private with zero server uploads.
-		</p>
-	</header>
+<div class="mx-auto w-full max-w-6xl px-4 sm:px-6 {!hasWorkspaceData ? 'py-8' : 'py-5'}">
+	{#if !hasWorkspaceData}
+		<header class="mb-6 text-center">
+			<h1 class="text-3xl font-bold tracking-tight text-slate-900">PDF Toolkit</h1>
+			<p class="mt-2 text-sm text-slate-600">
+				Merge, split, rotate, reorder PDFs, and convert images to PDF directly in your browser. 100%
+				private with zero server uploads.
+			</p>
+		</header>
+	{/if}
 
 	<!-- Feedback Banners -->
 	{#if errorMessage}
