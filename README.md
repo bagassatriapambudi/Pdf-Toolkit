@@ -62,7 +62,7 @@ A fast, privacy-first **PDF & Image-to-PDF** workbench that runs **100% locally 
 ### Installation
 
 ```bash
-git clone [https://github.com/bgst-p/Pdf-Toolkit.git](https://github.com/bgst-p/Pdf-Toolkit.git)
+git clone https://github.com/bagassatriapambudi/Pdf-Toolkit.git
 cd pdf-toolkit
 npm install
 ```
