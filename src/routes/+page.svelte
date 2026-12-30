@@ -21,11 +21,13 @@
 	} from '../lib/types/pdf';
 
 	type SplitMode = 'single' | 'fixed' | 'ranges';
+	type ExportTab = 'merge' | 'split';
 
 	let worker: Worker | null = null;
 	// Non-reactive map used solely for imperative AbortController tracking
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity
 	const previewControllers = new Map<string, AbortController>();
+	let dragDepth = 0;
 
 	let sources = $state<SourcePdfMeta[]>([]);
 	let registeredSourceIds = $state<string[]>([]);
@@ -37,6 +39,10 @@
 	let exportProgress = $state<string | null>(null);
 	let errorMessage = $state<string | null>(null);
 	let statusMessage = $state<string | null>(null);
+
+	let exportTab = $state<ExportTab>('merge');
+	let showSourceList = $state(true);
+	let imageSettingsOpen = $state(true);
 
 	let outputName = $state('');
 	let splitMode = $state<SplitMode>('single');
@@ -51,6 +57,7 @@
 	let bypassLeaveGuard = false;
 
 	let fileInputEl: HTMLInputElement | undefined = $state();
+	let exportPanelEl: HTMLElement | undefined = $state();
 
 	let selectedPages = $derived(pages.filter((p) => p.selected));
 	let allSelected = $derived(pages.length > 0 && selectedPages.length === pages.length);
@@ -92,11 +99,37 @@
 		return `merged-${sources.length}-files.pdf`;
 	});
 
+	let defaultOutputBaseName = $derived(stripSupportedExt(defaultOutputName));
+
+	let splitBaseName = $derived(
+		stripSupportedExt(outputName.trim() || (sources.length === 1 ? sources[0].name : 'pdf'))
+	);
+	let splitZipPreviewName = $derived(`${splitBaseName}-split.zip`);
+
+	let fixedSplitCount = $derived(
+		pages.length === 0 ? 0 : Math.ceil(pages.length / Math.max(1, Math.floor(pagesPerSplit || 1)))
+	);
+
 	let rangePreview = $derived.by(() => {
 		if (splitMode !== 'ranges' || pages.length === 0) {
 			return { groups: [] as number[][], error: null as string | null };
 		}
 		return parseCustomRanges(customRanges, pages.length);
+	});
+
+	let mergeDisabledReason = $derived.by(() => {
+		if (isExporting) return null;
+		if (sources.length > 0 && !allSourcesReady) return 'Preparing files in browser…';
+		if (pages.length === 0) return 'Add at least one page to export.';
+		return null;
+	});
+
+	let splitDisabledReason = $derived.by(() => {
+		if (isExporting) return null;
+		if (sources.length > 0 && !allSourcesReady) return 'Preparing files in browser…';
+		if (pages.length === 0) return 'Add at least one page to split.';
+		if (splitMode === 'ranges' && rangePreview.error) return 'Fix custom page ranges above.';
+		return null;
 	});
 
 	onMount(() => {
@@ -196,6 +229,10 @@
 		}
 	}
 
+	function scrollToExport() {
+		exportPanelEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	}
+
 	function stripSupportedExt(name: string): string {
 		return name.replace(/\.(pdf|jpe?g|png|webp|avif|gif|bmp)$/i, '').trim() || 'document';
 	}
@@ -241,6 +278,36 @@
 
 	function isPdfFile(file: File): boolean {
 		return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+	}
+
+	// Only activate file drop overlay when dragging OS files (ignore PageGrid internal drags)
+	function onWorkspaceDragEnter(e: DragEvent) {
+		if (!e.dataTransfer?.types.includes('Files')) return;
+		e.preventDefault();
+		dragDepth++;
+		if (!isExporting) isDraggingFiles = true;
+	}
+
+	function onWorkspaceDragOver(e: DragEvent) {
+		if (!e.dataTransfer?.types.includes('Files')) return;
+		e.preventDefault();
+	}
+
+	function onWorkspaceDragLeave(e: DragEvent) {
+		if (!e.dataTransfer?.types.includes('Files')) return;
+		e.preventDefault();
+		dragDepth = Math.max(0, dragDepth - 1);
+		if (dragDepth === 0) isDraggingFiles = false;
+	}
+
+	function onWorkspaceDrop(e: DragEvent) {
+		if (!e.dataTransfer?.types.includes('Files')) return;
+		e.preventDefault();
+		dragDepth = 0;
+		isDraggingFiles = false;
+		if (!isExporting) {
+			void handleFiles(e.dataTransfer?.files ?? null);
+		}
 	}
 
 	async function handleFiles(fileList: FileList | null) {
@@ -480,6 +547,9 @@
 		sources = [];
 		registeredSourceIds = [];
 		outputName = '';
+		exportTab = 'merge';
+		showSourceList = true;
+		imageSettingsOpen = true;
 		errorMessage = null;
 		statusMessage = null;
 		exportProgress = null;
@@ -634,10 +704,7 @@
 		errorMessage = null;
 		statusMessage = null;
 
-		const baseName =
-			sources.length === 1
-				? stripSupportedExt(sources[0].name)
-				: stripSupportedExt(outputName.trim() || 'pdf');
+		const baseName = splitBaseName;
 		const groups: SplitGroupSpec[] = [];
 
 		if (splitMode === 'single') {
@@ -730,7 +797,9 @@
 	}}
 />
 
-<div class="mx-auto w-full max-w-6xl px-4 sm:px-6 {!hasWorkspaceData ? 'py-8' : 'py-5'}">
+<div
+	class="mx-auto w-full px-4 sm:px-6 {!hasWorkspaceData ? 'max-w-6xl py-8' : 'max-w-7xl py-4'}"
+>
 	{#if !hasWorkspaceData}
 		<header class="mb-6 text-center">
 			<h1 class="text-3xl font-bold tracking-tight text-slate-900">PDF Toolkit</h1>
@@ -745,14 +814,14 @@
 	{#if errorMessage}
 		<div
 			role="alert"
-			class="mb-4 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+			class="mb-3 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800 sm:text-sm"
 		>
 			<span>{errorMessage}</span>
 			<button
 				type="button"
 				onclick={() => (errorMessage = null)}
 				aria-label="Dismiss error"
-				class="cursor-pointer shrink-0 text-xs font-semibold text-red-600 hover:text-red-800"
+				class="shrink-0 cursor-pointer text-xs font-semibold text-red-600 hover:text-red-800"
 			>
 				Dismiss
 			</button>
@@ -761,14 +830,14 @@
 
 	{#if statusMessage}
 		<div
-			class="mb-4 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+			class="mb-3 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800 sm:text-sm"
 		>
 			<span>{statusMessage}</span>
 			<button
 				type="button"
 				onclick={() => (statusMessage = null)}
 				aria-label="Dismiss message"
-				class="cursor-pointer shrink-0 text-xs font-semibold text-emerald-700 hover:text-emerald-900"
+				class="shrink-0 cursor-pointer text-xs font-semibold text-emerald-700 hover:text-emerald-900"
 			>
 				Dismiss
 			</button>
@@ -823,77 +892,215 @@
 			</p>
 		</button>
 	{:else}
-		<!-- Active Workspace -->
-		<div class="space-y-5">
-			<!-- Loaded Source Files Bar -->
-			<div
-				role="region"
-				aria-label="Loaded source files"
-				ondragover={(e) => {
-					e.preventDefault();
-					isDraggingFiles = true;
-				}}
-				ondragleave={() => (isDraggingFiles = false)}
-				ondrop={(e) => {
-					e.preventDefault();
-					isDraggingFiles = false;
-					void handleFiles(e.dataTransfer?.files ?? null);
-				}}
-				class="rounded-xl border bg-white p-4 shadow-sm transition {isDraggingFiles
-					? 'border-indigo-500 bg-indigo-50/40'
-					: 'border-slate-200'}"
-			>
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<h2 class="text-xs font-semibold tracking-wide text-slate-500 uppercase">
-						Source Files ({sources.length}) · {pages.length} Total Pages
-					</h2>
-					<div class="flex items-center gap-2">
+		<!-- Active Workspace (Whole-page file dropzone) -->
+		<div
+			role="region"
+			aria-label="PDF workspace"
+			ondragenter={onWorkspaceDragEnter}
+			ondragover={onWorkspaceDragOver}
+			ondragleave={onWorkspaceDragLeave}
+			ondrop={onWorkspaceDrop}
+			class="relative space-y-4"
+		>
+			{#if isDraggingFiles}
+				<div
+					class="pointer-events-none fixed inset-4 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-indigo-500 bg-indigo-50/90 backdrop-blur-[2px]"
+				>
+					<div class="rounded-xl bg-white px-6 py-4 text-center shadow-lg ring-1 ring-indigo-200">
+						<p class="text-sm font-bold text-indigo-700">Drop PDF or image files to add them</p>
+						<p class="mt-0.5 text-xs text-slate-500">
+							New pages are appended to the end of your grid
+						</p>
+					</div>
+				</div>
+			{/if}
+
+			<!-- Compact Top Bar + Collapsible Source Chips -->
+			<div class="rounded-xl border border-slate-200 bg-white shadow-sm">
+				<div class="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+					<div class="flex min-w-0 flex-wrap items-center gap-2">
+						<span class="text-sm font-bold text-slate-900 tabular-nums">
+							{pages.length} page{pages.length === 1 ? '' : 's'}
+						</span>
+						<span class="text-xs text-slate-400">·</span>
+						<span class="text-xs font-medium text-slate-600 tabular-nums">
+							{sources.length} source file{sources.length === 1 ? '' : 's'}
+						</span>
+
+						{#if !allSourcesReady}
+							<span
+								class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20"
+							>
+								<span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500"></span>
+								Preparing…
+							</span>
+						{:else}
+							<span
+								class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20"
+							>
+								<span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+								Ready
+							</span>
+						{/if}
+					</div>
+
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							aria-expanded={showSourceList}
+							onclick={() => (showSourceList = !showSourceList)}
+							class="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100"
+						>
+							<span>{showSourceList ? 'Hide Files' : 'Show Files'}</span>
+							<svg
+								xmlns="http://www.w3.org/2000/svg"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="h-3.5 w-3.5 transition-transform {showSourceList ? 'rotate-180' : ''}"
+								aria-hidden="true"
+							>
+								<path d="m6 9 6 6 6-6" />
+							</svg>
+						</button>
+
 						<button
 							type="button"
 							disabled={isExporting}
 							onclick={() => fileInputEl?.click()}
 							class="cursor-pointer inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
 						>
-							<span>+ Add PDF / Images</span>
+							<svg
+								xmlns="http://www.w3.org/2000/svg"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2.2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="h-3.5 w-3.5"
+								aria-hidden="true"
+							>
+								<path d="M5 12h14" />
+								<path d="M12 5v14" />
+							</svg>
+							Add PDF / Images
 						</button>
+
 						<button
 							type="button"
 							disabled={isExporting}
 							onclick={clearAll}
-							class="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+							class="cursor-pointer rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-50"
 						>
 							Clear All
 						</button>
 					</div>
 				</div>
 
-				<div class="mt-3 flex flex-wrap gap-2">
-					{#each sources as src (src.id)}
-						<div
-							class="inline-flex max-w-full items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-medium ring-1 ring-inset {getBadgeClass(
-								src.colorIndex
-							)}"
-						>
-							<span class="max-w-52 truncate">{src.name}</span>
-							<span class="opacity-75">
-								{src.kind === 'image'
-									? 'img'
-									: src.pageCount > 0
-										? `${src.pageCount}p`
-										: '...'} · {formatBytes(
-									src.kind === 'image' &&
-										imageLayout.quality === 'compact' &&
-										src.compactSize !== undefined
-										? src.compactSize
-										: src.size
-								)}
-							</span>
+				{#if showSourceList}
+					<div
+						class="max-h-24 overflow-y-auto border-t border-slate-100 bg-slate-50/50 px-4 py-2.5"
+					>
+						<div class="flex flex-wrap gap-2">
+							{#each sources as src (src.id)}
+								<div
+									class="inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ring-1 ring-inset {getBadgeClass(
+										src.colorIndex
+									)}"
+								>
+									{#if !registeredSourceIds.includes(src.id)}
+										<span
+											class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-current opacity-60"
+											aria-hidden="true"
+										></span>
+									{/if}
+
+									<span class="max-w-48 truncate" title={src.name}>{src.name}</span>
+									<span class="tabular-nums opacity-75">
+										{src.kind === 'image'
+											? 'img'
+											: src.pageCount > 0
+												? `${src.pageCount}p`
+												: '...'} · {formatBytes(
+											src.kind === 'image' &&
+												imageLayout.quality === 'compact' &&
+												src.compactSize !== undefined
+												? src.compactSize
+												: src.size
+										)}
+									</span>
+									<button
+										type="button"
+										disabled={isExporting}
+										aria-label={`Remove ${src.name}`}
+										title="Remove file"
+										onclick={() => cleanupSource(src.id, true)}
+										class="cursor-pointer rounded p-0.5 opacity-70 transition hover:bg-black/10 hover:opacity-100 disabled:cursor-not-allowed"
+									>
+										<svg
+											xmlns="http://www.w3.org/2000/svg"
+											viewBox="0 0 24 24"
+											fill="none"
+											stroke="currentColor"
+											stroke-width="2"
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											class="h-3 w-3"
+											aria-hidden="true"
+										>
+											<path d="M18 6 6 18" />
+											<path d="m6 6 12 12" />
+										</svg>
+									</button>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			</div>
+
+			<!-- Two-Column Studio Workspace -->
+			<div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+				<!-- Left Main Column: Page Selection Toolbar + Thumbnail Grid -->
+				<div class="min-w-0 space-y-3">
+					<!-- Sticky Selection & Rotate Bar -->
+					<div
+						class="sticky top-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/95 px-3.5 py-2 shadow-sm backdrop-blur-sm"
+					>
+						<div class="flex flex-wrap items-center gap-2 text-xs">
 							<button
 								type="button"
-								disabled={isExporting}
-								aria-label={`Remove ${src.name}`}
-								onclick={() => cleanupSource(src.id, true)}
-								class="cursor-pointer rounded p-0.5 opacity-70 transition hover:bg-black/10 hover:opacity-100 disabled:cursor-not-allowed"
+								disabled={isExporting || pages.length === 0}
+								onclick={toggleSelectAll}
+								class="cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+							>
+								{allSelected ? 'Deselect All' : 'Select All'}
+							</button>
+
+							{#if selectedPages.length > 0}
+								<span
+									class="rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/15 tabular-nums"
+								>
+									{selectedPages.length} selected
+								</span>
+							{:else}
+								<span class="hidden text-slate-400 sm:inline">
+									Drag to reorder · click thumbnails to select
+								</span>
+							{/if}
+						</div>
+
+						<div class="flex flex-wrap items-center gap-1.5 text-xs">
+							<button
+								type="button"
+								disabled={isExporting || pages.length === 0}
+								title={`Rotate ${selectedPages.length > 0 ? 'selected' : 'all'} pages left 90°`}
+								onclick={() => rotateTargetPages(-90)}
+								class="cursor-pointer inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
 							>
 								<svg
 									xmlns="http://www.w3.org/2000/svg"
@@ -903,368 +1110,607 @@
 									stroke-width="2"
 									stroke-linecap="round"
 									stroke-linejoin="round"
-									class="h-3 w-3"
+									class="h-3.5 w-3.5"
 									aria-hidden="true"
 								>
-									<path d="M18 6 6 18" />
-									<path d="m6 6 12 12" />
+									<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+									<path d="M3 3v5h5" />
 								</svg>
+								<span class="hidden sm:inline">
+									{selectedPages.length > 0 ? 'Selected' : 'All'}
+								</span>
 							</button>
-						</div>
-					{/each}
-				</div>
-			</div>
 
-			<!-- Image Page Settings (shown whenever at least one image is loaded) -->
-			{#if hasImageSources}
-				<div class="rounded-xl border border-indigo-200/80 bg-white p-4 shadow-sm">
-					<div class="flex flex-wrap items-start justify-between gap-2">
-						<div>
-							<h3 class="text-sm font-semibold text-slate-900">
-								Image Page Settings ({imageSources.length} image{imageSources.length === 1
-									? ''
-									: 's'})
-							</h3>
-							<p class="mt-0.5 text-xs text-slate-500">
-								{#if hasPdfSources}
-									Applies to image pages only; original PDF pages keep their native size.
-								{:else}
-									Configure page dimensions, layout, and photo compression before exporting.
-								{/if}
+							<button
+								type="button"
+								disabled={isExporting || pages.length === 0}
+								title={`Rotate ${selectedPages.length > 0 ? 'selected' : 'all'} pages right 90°`}
+								onclick={() => rotateTargetPages(90)}
+								class="cursor-pointer inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+							>
+								<svg
+									xmlns="http://www.w3.org/2000/svg"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="2"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+									class="h-3.5 w-3.5"
+									aria-hidden="true"
+								>
+									<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+									<path d="M21 3v5h-5" />
+								</svg>
+								<span class="hidden sm:inline">
+									{selectedPages.length > 0 ? 'Selected' : 'All'}
+								</span>
+							</button>
+
+							{#if selectedPages.length > 0}
+								<button
+									type="button"
+									disabled={isExporting}
+									onclick={removeSelectedPages}
+									class="cursor-pointer inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 font-medium text-red-700 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
+								>
+									<svg
+										xmlns="http://www.w3.org/2000/svg"
+										viewBox="0 0 24 24"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="2"
+										stroke-linecap="round"
+										stroke-linejoin="round"
+										class="h-3.5 w-3.5"
+										aria-hidden="true"
+									>
+										<path d="M3 6h18" />
+										<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+										<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+									</svg>
+									Delete ({selectedPages.length})
+								</button>
+							{/if}
+						</div>
+					</div>
+
+					<!-- Initial Reading State or Page Grid -->
+					{#if pages.length === 0}
+						<div
+							class="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 py-16 text-center"
+						>
+							<div
+								class="mb-3 h-7 w-7 animate-spin rounded-full border-2 border-indigo-200 border-t-indigo-600"
+								aria-hidden="true"
+							></div>
+							<p class="text-sm font-semibold text-slate-800">Reading pages locally…</p>
+							<p class="mt-1 text-xs text-slate-500">
+								Thumbnails appear automatically as soon as your files are decoded.
 							</p>
 						</div>
+					{:else}
+						<PageGrid
+							{pages}
+							disabled={isExporting}
+							onreorder={handleReorder}
+							onrotate={handleRotatePage}
+							ontoggleSelect={handleToggleSelect}
+							onremove={handleRemovePage}
+						/>
+					{/if}
+				</div>
 
-						{#if imageSizeStats.readyCount > 0}
-							<span
-								class="rounded-full bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/15"
+				<!-- Right Sticky Sidebar: Export Controls + Image Settings -->
+				<aside
+					bind:this={exportPanelEl}
+					id="export-panel"
+					class="space-y-4 lg:sticky lg:top-3"
+				>
+					<!-- Unified Tabbed Export Panel -->
+					<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+						<div
+							role="tablist"
+							aria-label="Export mode"
+							class="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1"
+						>
+							<button
+								id="tab-merge"
+								type="button"
+								role="tab"
+								aria-selected={exportTab === 'merge'}
+								aria-controls="panel-merge"
+								onclick={() => (exportTab = 'merge')}
+								class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition {exportTab ===
+								'merge'
+									? 'bg-white text-slate-900 shadow-sm'
+									: 'text-slate-600 hover:text-slate-900'}"
 							>
-								{#if imageLayout.quality === 'compact' && imageSizeStats.savedBytes > 0}
-									Est. images: {formatBytes(imageSizeStats.originalTotal)} →
-									{formatBytes(imageSizeStats.compactTotal)} (−{imageSizeStats.savedPercent}%)
-								{:else if imageLayout.quality === 'compact'}
-									Est. images: {formatBytes(imageSizeStats.originalTotal)} (already compact)
-								{:else}
-									Est. images: {formatBytes(imageSizeStats.originalTotal)} (original quality)
+								Merge PDF
+							</button>
+							<button
+								id="tab-split"
+								type="button"
+								role="tab"
+								aria-selected={exportTab === 'split'}
+								aria-controls="panel-split"
+								onclick={() => (exportTab = 'split')}
+								class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-semibold transition {exportTab ===
+								'split'
+									? 'bg-white text-slate-900 shadow-sm'
+									: 'text-slate-600 hover:text-slate-900'}"
+							>
+								Split ZIP
+							</button>
+						</div>
+
+						{#if exportTab === 'merge'}
+							<div
+								id="panel-merge"
+								role="tabpanel"
+								aria-labelledby="tab-merge"
+								class="mt-4 space-y-3.5"
+							>
+								<p class="text-xs leading-relaxed text-slate-500">
+									Exports the current page order, rotations, and image settings into one PDF.
+								</p>
+
+								<div>
+									<label for="output-name" class="mb-1 block text-xs font-medium text-slate-700">
+										Output Filename
+									</label>
+									<div
+										class="flex overflow-hidden rounded-lg border border-slate-300 bg-white transition focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20"
+									>
+										<input
+											id="output-name"
+											type="text"
+											bind:value={outputName}
+											disabled={isExporting}
+											placeholder={defaultOutputBaseName}
+											class="min-w-0 flex-1 border-0 bg-transparent px-3 py-2 text-xs text-slate-900 focus:outline-none disabled:text-slate-400 sm:text-sm"
+										/>
+										<span
+											class="flex shrink-0 items-center border-l border-slate-200 bg-slate-50 px-2.5 font-mono text-xs font-medium text-slate-500"
+										>
+											.pdf
+										</span>
+									</div>
+								</div>
+
+								<div class="space-y-2 pt-0.5">
+									<button
+										type="button"
+										disabled={isExporting || !allSourcesReady || pages.length === 0}
+										onclick={() => exportMergedPdf(false)}
+										class="cursor-pointer flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+									>
+										<svg
+											xmlns="http://www.w3.org/2000/svg"
+											viewBox="0 0 24 24"
+											fill="none"
+											stroke="currentColor"
+											stroke-width="2"
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											class="h-4 w-4"
+											aria-hidden="true"
+										>
+											<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+											<polyline points="7 10 12 15 17 10" />
+											<line x1="12" x2="12" y1="15" y2="3" />
+										</svg>
+										Download PDF ({pages.length}p)
+									</button>
+
+									{#if selectedPages.length > 0}
+										<button
+											type="button"
+											disabled={isExporting || !allSourcesReady}
+											onclick={() => exportMergedPdf(true)}
+											class="cursor-pointer w-full rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40"
+										>
+											Extract Selected Only ({selectedPages.length}p)
+										</button>
+									{/if}
+
+									{#if mergeDisabledReason}
+										<p class="text-center text-[11px] text-slate-500">{mergeDisabledReason}</p>
+									{/if}
+								</div>
+							</div>
+						{:else}
+							<div
+								id="panel-split"
+								role="tabpanel"
+								aria-labelledby="tab-split"
+								class="mt-4 space-y-3.5"
+							>
+								<p class="text-xs leading-relaxed text-slate-500">
+									Splits pages in the current grid order into multiple PDFs bundled in one .ZIP.
+								</p>
+
+								<div>
+									<span class="mb-1.5 block text-xs font-medium text-slate-700">Split Mode</span>
+									<div class="grid grid-cols-3 gap-1">
+										<button
+											type="button"
+											disabled={isExporting}
+											onclick={() => (splitMode = 'single')}
+											class="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold transition {splitMode ===
+											'single'
+												? 'bg-indigo-600 text-white'
+												: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+										>
+											1 / PDF
+										</button>
+										<button
+											type="button"
+											disabled={isExporting}
+											onclick={() => (splitMode = 'fixed')}
+											class="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold transition {splitMode ===
+											'fixed'
+												? 'bg-indigo-600 text-white'
+												: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+										>
+											Every N
+										</button>
+										<button
+											type="button"
+											disabled={isExporting}
+											onclick={() => (splitMode = 'ranges')}
+											class="cursor-pointer rounded-lg px-2 py-1.5 text-[11px] font-semibold transition {splitMode ===
+											'ranges'
+												? 'bg-indigo-600 text-white'
+												: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+										>
+											Ranges
+										</button>
+									</div>
+								</div>
+
+								{#if splitMode === 'fixed'}
+									<div class="flex items-center justify-between gap-2">
+										<label for="pages-per-split" class="text-xs font-medium text-slate-700">
+											Pages per PDF
+										</label>
+										<input
+											id="pages-per-split"
+											type="number"
+											min="1"
+											max={Math.max(1, pages.length)}
+											disabled={isExporting}
+											bind:value={pagesPerSplit}
+											class="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-center text-xs text-slate-900 tabular-nums focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
+										/>
+									</div>
+								{:else if splitMode === 'ranges'}
+									<div>
+										<label for="custom-ranges" class="mb-1 block text-xs font-medium text-slate-700">
+											Custom Ranges
+										</label>
+										<input
+											id="custom-ranges"
+											type="text"
+											disabled={isExporting}
+											bind:value={customRanges}
+											placeholder="e.g., 1-2, 3, 4-5"
+											class="w-full rounded-lg border px-3 py-1.5 font-mono text-xs text-slate-900 focus:ring-2 focus:outline-none {rangePreview.error
+												? 'border-red-300 focus:border-red-500 focus:ring-red-500/20'
+												: 'border-slate-300 focus:border-indigo-500 focus:ring-indigo-500/20'}"
+										/>
+										{#if rangePreview.error}
+											<p class="mt-1 text-[11px] font-medium text-red-600">
+												{rangePreview.error}
+											</p>
+										{/if}
+									</div>
 								{/if}
+
+								<div>
+									<label for="split-prefix" class="mb-1 block text-xs font-medium text-slate-700">
+										Archive Base Name
+									</label>
+									<div
+										class="flex overflow-hidden rounded-lg border border-slate-300 bg-white transition focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20"
+									>
+										<input
+											id="split-prefix"
+											type="text"
+											bind:value={outputName}
+											disabled={isExporting}
+											placeholder={sources.length === 1 ? stripSupportedExt(sources[0].name) : 'pdf'}
+											class="min-w-0 flex-1 border-0 bg-transparent px-3 py-1.5 text-xs text-slate-900 focus:outline-none disabled:text-slate-400"
+										/>
+										<span
+											class="flex shrink-0 items-center border-l border-slate-200 bg-slate-50 px-2 font-mono text-[11px] font-medium text-slate-500"
+										>
+											-split.zip
+										</span>
+									</div>
+								</div>
+
+								<!-- Output Summary Pill -->
+								<div class="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+									{#if splitMode === 'single'}
+										Creates <strong class="text-slate-900">{pages.length}</strong> separate PDF
+										file{pages.length === 1 ? '' : 's'} (1 page each).
+									{:else if splitMode === 'fixed'}
+										Creates <strong class="text-slate-900">{fixedSplitCount}</strong> PDF
+										file{fixedSplitCount === 1 ? '' : 's'} (up to
+										{Math.max(1, Math.floor(pagesPerSplit || 1))}p each).
+									{:else if !rangePreview.error}
+										Creates <strong class="text-slate-900">{rangePreview.groups.length}</strong> PDF
+										file{rangePreview.groups.length === 1 ? '' : 's'} from your ranges.
+									{:else}
+										Enter valid ranges between 1 and {pages.length}.
+									{/if}
+									<span class="mt-0.5 block truncate font-mono text-[10px] text-slate-400">
+										{splitZipPreviewName}
+									</span>
+								</div>
+
+								<div class="space-y-1.5">
+									<button
+										type="button"
+										disabled={isExporting ||
+											!allSourcesReady ||
+											pages.length === 0 ||
+											(splitMode === 'ranges' && Boolean(rangePreview.error))}
+										onclick={exportSplitZip}
+										class="cursor-pointer flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
+									>
+										<svg
+											xmlns="http://www.w3.org/2000/svg"
+											viewBox="0 0 24 24"
+											fill="none"
+											stroke="currentColor"
+											stroke-width="2"
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											class="h-4 w-4"
+											aria-hidden="true"
+										>
+											<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+											<polyline points="7 10 12 15 17 10" />
+											<line x1="12" x2="12" y1="15" y2="3" />
+										</svg>
+										Download Split (.ZIP)
+									</button>
+
+									{#if splitDisabledReason}
+										<p class="text-center text-[11px] text-slate-500">{splitDisabledReason}</p>
+									{/if}
+								</div>
+							</div>
+						{/if}
+
+						{#if isExporting}
+							<div
+								class="mt-3.5 flex items-center gap-2.5 rounded-lg border border-indigo-100 bg-indigo-50/70 px-3 py-2.5 text-xs font-medium text-indigo-800"
+							>
+								<span
+									class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-indigo-200 border-t-indigo-600"
+									aria-hidden="true"
+								></span>
+								<span class="truncate">{exportProgress ?? 'Processing…'}</span>
+							</div>
+						{/if}
+					</div>
+
+					<!-- Collapsible Image Page Settings -->
+					{#if hasImageSources}
+						<div class="rounded-xl border border-indigo-200/80 bg-white shadow-sm">
+							<button
+								type="button"
+								aria-expanded={imageSettingsOpen}
+								onclick={() => (imageSettingsOpen = !imageSettingsOpen)}
+								class="cursor-pointer flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
+							>
+								<div class="min-w-0">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<h3 class="text-xs font-bold tracking-wide text-slate-800 uppercase">
+											Image Settings ({imageSources.length})
+										</h3>
+										{#if imageSizeStats.readyCount > 0 && imageLayout.quality === 'compact' && imageSizeStats.savedBytes > 0}
+											<span
+												class="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20 tabular-nums"
+											>
+												−{imageSizeStats.savedPercent}%
+											</span>
+										{/if}
+									</div>
+									<p class="mt-0.5 truncate text-[11px] text-slate-500">
+										{imageLayout.pageSize === 'fit'
+											? 'Fit to Image'
+											: `${imageLayout.pageSize.toUpperCase()} · ${imageLayout.orientation}`} ·
+										{imageLayout.quality === 'compact' ? 'Compact' : 'Original'}
+									</p>
+								</div>
+
+								<svg
+									xmlns="http://www.w3.org/2000/svg"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="2"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+									class="h-4 w-4 shrink-0 text-slate-400 transition-transform {imageSettingsOpen
+										? 'rotate-180'
+										: ''}"
+									aria-hidden="true"
+								>
+									<path d="m6 9 6 6 6-6" />
+								</svg>
+							</button>
+
+							{#if imageSettingsOpen}
+								<div class="space-y-3.5 border-t border-slate-100 px-4 pt-3.5 pb-4">
+									{#if hasPdfSources}
+										<p class="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-500">
+											Applies to image pages only; PDF pages keep their native size.
+										</p>
+									{/if}
+
+									<!-- Photo Quality -->
+									<div>
+										<span class="mb-1.5 block text-xs font-medium text-slate-700">
+											Photo Quality
+										</span>
+										<div class="grid grid-cols-2 gap-1.5">
+											<button
+												type="button"
+												disabled={isExporting}
+												onclick={() => (imageLayout.quality = 'compact')}
+												class="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition {imageLayout.quality ===
+												'compact'
+													? 'bg-indigo-600 text-white'
+													: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+											>
+												Compact
+											</button>
+											<button
+												type="button"
+												disabled={isExporting}
+												onclick={() => (imageLayout.quality = 'original')}
+												class="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition {imageLayout.quality ===
+												'original'
+													? 'bg-indigo-600 text-white'
+													: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+											>
+												Original
+											</button>
+										</div>
+										<p class="mt-1 flex flex-wrap justify-between gap-1 text-[10px] text-slate-400">
+											<span>
+												{imageLayout.quality === 'compact'
+													? 'JPEG ~80%, max 1600px'
+													: 'Full original resolution'}
+											</span>
+											{#if imageSizeStats.readyCount > 0}
+												<span class="font-medium text-indigo-600 tabular-nums">
+													{#if imageLayout.quality === 'compact' && imageSizeStats.savedBytes > 0}
+														{formatBytes(imageSizeStats.originalTotal)} →
+														{formatBytes(imageSizeStats.compactTotal)}
+													{:else}
+														{formatBytes(imageSizeStats.originalTotal)}
+													{/if}
+												</span>
+											{/if}
+										</p>
+									</div>
+
+									<!-- Page Size -->
+									<div>
+										<span class="mb-1.5 block text-xs font-medium text-slate-700">Page Size</span>
+										<div class="flex flex-wrap gap-1.5">
+											{#each pageSizeOptions as opt (opt.value)}
+												<button
+													type="button"
+													disabled={isExporting}
+													onclick={() => (imageLayout.pageSize = opt.value)}
+													class="cursor-pointer flex-1 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition {imageLayout.pageSize ===
+													opt.value
+														? 'bg-indigo-600 text-white'
+														: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+												>
+													{opt.label}
+												</button>
+											{/each}
+										</div>
+									</div>
+
+									<!-- Orientation -->
+									<div class={imageLayout.pageSize === 'fit' ? 'opacity-50' : ''}>
+										<span class="mb-1.5 block text-xs font-medium text-slate-700">Orientation</span>
+										<div class="grid grid-cols-3 gap-1.5">
+											{#each orientationOptions as opt (opt.value)}
+												<button
+													type="button"
+													disabled={isExporting || imageLayout.pageSize === 'fit'}
+													onclick={() => (imageLayout.orientation = opt.value)}
+													class="cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed {imageLayout.orientation ===
+													opt.value
+														? 'bg-indigo-600 text-white'
+														: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+												>
+													{opt.label}
+												</button>
+											{/each}
+										</div>
+									</div>
+
+									<!-- Margin -->
+									<div>
+										<span class="mb-1.5 block text-xs font-medium text-slate-700">Margin</span>
+										<div class="grid grid-cols-3 gap-1.5">
+											{#each marginOptions as opt (opt.value)}
+												<button
+													type="button"
+													disabled={isExporting}
+													onclick={() => (imageLayout.margin = opt.value)}
+													class="cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium transition {imageLayout.margin ===
+													opt.value
+														? 'bg-indigo-600 text-white'
+														: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+												>
+													{opt.label}
+												</button>
+											{/each}
+										</div>
+									</div>
+
+									<!-- Fit Mode -->
+									<div class={imageLayout.pageSize === 'fit' ? 'opacity-50' : ''}>
+										<span class="mb-1.5 block text-xs font-medium text-slate-700">Image Fit</span>
+										<div class="grid grid-cols-2 gap-1.5">
+											{#each fitModeOptions as opt (opt.value)}
+												<button
+													type="button"
+													disabled={isExporting || imageLayout.pageSize === 'fit'}
+													onclick={() => (imageLayout.fitMode = opt.value)}
+													class="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed {imageLayout.fitMode ===
+													opt.value
+														? 'bg-indigo-600 text-white'
+														: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+												>
+													{opt.label}
+												</button>
+											{/each}
+										</div>
+									</div>
+								</div>
+							{/if}
+						</div>
+					{/if}
+				</aside>
+			</div>
+
+			<!-- Mobile Quick Jump to Export Panel -->
+			{#if pages.length > 0}
+				<div
+					class="sticky bottom-3 z-20 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-900/95 px-4 py-2.5 text-white shadow-lg backdrop-blur-sm lg:hidden"
+				>
+					<div class="min-w-0 text-xs">
+						<span class="font-semibold tabular-nums">
+							{pages.length} page{pages.length === 1 ? '' : 's'}
+						</span>
+						{#if selectedPages.length > 0}
+							<span class="ml-1.5 text-indigo-300 tabular-nums">
+								({selectedPages.length} selected)
 							</span>
 						{/if}
 					</div>
-
-					<div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-						<!-- Photo Compression (Original vs Compact) -->
-						<div>
-							<span class="mb-1.5 block text-xs font-medium text-slate-600">Photo Quality</span>
-							<div class="flex gap-1.5">
-								<button
-									type="button"
-									disabled={isExporting}
-									onclick={() => (imageLayout.quality = 'compact')}
-									class="cursor-pointer flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition {imageLayout.quality ===
-									'compact'
-										? 'bg-indigo-600 text-white'
-										: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-								>
-									Compact
-								</button>
-								<button
-									type="button"
-									disabled={isExporting}
-									onclick={() => (imageLayout.quality = 'original')}
-									class="cursor-pointer flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition {imageLayout.quality ===
-									'original'
-										? 'bg-indigo-600 text-white'
-										: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-								>
-									Original
-								</button>
-							</div>
-							<p class="mt-1 text-[10px] text-slate-400">
-								{imageLayout.quality === 'compact'
-									? 'JPEG ~80%, max 1600px'
-									: 'Preserves full resolution'}
-							</p>
-						</div>
-
-						<!-- Paper Size -->
-						<div>
-							<span class="mb-1.5 block text-xs font-medium text-slate-600">Page Size</span>
-							<div class="flex flex-wrap gap-1">
-								{#each pageSizeOptions as opt (opt.value)}
-									<button
-										type="button"
-										disabled={isExporting}
-										onclick={() => (imageLayout.pageSize = opt.value)}
-										class="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition {imageLayout.pageSize ===
-										opt.value
-											? 'bg-indigo-600 text-white'
-											: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-									>
-										{opt.label}
-									</button>
-								{/each}
-							</div>
-						</div>
-
-						<!-- Orientation -->
-						<div class={imageLayout.pageSize === 'fit' ? 'opacity-50' : ''}>
-							<span class="mb-1.5 block text-xs font-medium text-slate-600">Orientation</span>
-							<div class="flex flex-wrap gap-1">
-								{#each orientationOptions as opt (opt.value)}
-									<button
-										type="button"
-										disabled={isExporting || imageLayout.pageSize === 'fit'}
-										onclick={() => (imageLayout.orientation = opt.value)}
-										class="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed {imageLayout.orientation ===
-										opt.value
-											? 'bg-indigo-600 text-white'
-											: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-									>
-										{opt.label}
-									</button>
-								{/each}
-							</div>
-						</div>
-
-						<!-- Margin -->
-						<div>
-							<span class="mb-1.5 block text-xs font-medium text-slate-600">Margin</span>
-							<div class="flex flex-wrap gap-1">
-								{#each marginOptions as opt (opt.value)}
-									<button
-										type="button"
-										disabled={isExporting}
-										onclick={() => (imageLayout.margin = opt.value)}
-										class="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition {imageLayout.margin ===
-										opt.value
-											? 'bg-indigo-600 text-white'
-											: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-									>
-										{opt.label}
-									</button>
-								{/each}
-							</div>
-						</div>
-
-						<!-- Fit Mode -->
-						<div class={imageLayout.pageSize === 'fit' ? 'opacity-50' : ''}>
-							<span class="mb-1.5 block text-xs font-medium text-slate-600">Image Fit</span>
-							<div class="flex gap-1.5">
-								{#each fitModeOptions as opt (opt.value)}
-									<button
-										type="button"
-										disabled={isExporting || imageLayout.pageSize === 'fit'}
-										onclick={() => (imageLayout.fitMode = opt.value)}
-										class="cursor-pointer flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed {imageLayout.fitMode ===
-										opt.value
-											? 'bg-indigo-600 text-white'
-											: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-									>
-										{opt.label}
-									</button>
-								{/each}
-							</div>
-						</div>
-					</div>
+					<button
+						type="button"
+						onclick={scrollToExport}
+						class="cursor-pointer shrink-0 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-400"
+					>
+						Export ↓
+					</button>
 				</div>
 			{/if}
-
-			<!-- Bulk Organize & Export Controls -->
-			<div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-				<!-- Merge & Export Panel -->
-				<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-6">
-					<h3 class="text-sm font-semibold text-slate-900">Merge &amp; Export PDF</h3>
-					<p class="mt-0.5 text-xs text-slate-500">
-						Saves the current grid order, rotations, and image settings into a single PDF file.
-					</p>
-
-					<div class="mt-3">
-						<label for="output-name" class="mb-1 block text-xs font-medium text-slate-600">
-							Output Filename
-						</label>
-						<input
-							id="output-name"
-							type="text"
-							bind:value={outputName}
-							placeholder={defaultOutputName}
-							class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
-						/>
-					</div>
-
-					<div class="mt-3 flex flex-wrap gap-2">
-						<button
-							type="button"
-							disabled={isExporting || !allSourcesReady || pages.length === 0}
-							onclick={() => exportMergedPdf(false)}
-							class="cursor-pointer flex-1 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
-						>
-							{isExporting && exportProgress
-								? exportProgress
-								: `Download PDF (${pages.length}p)`}
-						</button>
-						{#if selectedPages.length > 0}
-							<button
-								type="button"
-								disabled={isExporting || !allSourcesReady}
-								onclick={() => exportMergedPdf(true)}
-								class="cursor-pointer rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40"
-							>
-								Extract Selected ({selectedPages.length}p)
-							</button>
-						{/if}
-					</div>
-				</div>
-
-				<!-- Split Panel -->
-				<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-6">
-					<h3 class="text-sm font-semibold text-slate-900">Split into ZIP Archive</h3>
-					<p class="mt-0.5 text-xs text-slate-500">
-						Split the current grid order into multiple PDFs bundled in one .ZIP file.
-					</p>
-
-					<div class="mt-3 flex flex-wrap gap-1.5">
-						<button
-							type="button"
-							onclick={() => (splitMode = 'single')}
-							class="cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition {splitMode === 'single'
-								? 'bg-indigo-600 text-white'
-								: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-						>
-							1 Page / PDF
-						</button>
-						<button
-							type="button"
-							onclick={() => (splitMode = 'fixed')}
-							class="cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition {splitMode === 'fixed'
-								? 'bg-indigo-600 text-white'
-								: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-						>
-							Every N Pages
-						</button>
-						<button
-							type="button"
-							onclick={() => (splitMode = 'ranges')}
-							class="cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition {splitMode === 'ranges'
-								? 'bg-indigo-600 text-white'
-								: 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
-						>
-							Custom Ranges
-						</button>
-					</div>
-
-					<div class="mt-3">
-						{#if splitMode === 'fixed'}
-							<div class="flex items-center gap-2">
-								<label for="pages-per-split" class="text-xs font-medium text-slate-600">
-									Pages per PDF:
-								</label>
-								<input
-									id="pages-per-split"
-									type="number"
-									min="1"
-									max={Math.max(1, pages.length)}
-									bind:value={pagesPerSplit}
-									class="w-20 rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
-								/>
-							</div>
-						{:else if splitMode === 'ranges'}
-							<div>
-								<input
-									type="text"
-									bind:value={customRanges}
-									placeholder="e.g., 1-2, 3, 4-5"
-									aria-label="Custom page ranges"
-									class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
-								/>
-								{#if rangePreview.error}
-									<p class="mt-1 text-[11px] text-red-600">{rangePreview.error}</p>
-								{:else}
-									<p class="mt-1 text-[11px] text-slate-500">
-										Will generate {rangePreview.groups.length} PDF file(s) from current order.
-									</p>
-								{/if}
-							</div>
-						{:else}
-							<p class="text-[11px] text-slate-500">
-								Will extract {pages.length} separate single-page PDF file(s).
-							</p>
-						{/if}
-					</div>
-
-					<button
-						type="button"
-						disabled={isExporting ||
-							!allSourcesReady ||
-							pages.length === 0 ||
-							(splitMode === 'ranges' && Boolean(rangePreview.error))}
-						onclick={exportSplitZip}
-						class="cursor-pointer mt-3 w-full rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
-					>
-						{exportProgress ?? 'Download Split (.ZIP)'}
-					</button>
-				</div>
-			</div>
-
-			<!-- Quick Selection & Rotate Bar -->
-			<div
-				class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-sm"
-			>
-				<div class="flex flex-wrap items-center gap-2 text-xs">
-					<button
-						type="button"
-						disabled={isExporting || pages.length === 0}
-						onclick={toggleSelectAll}
-						class="cursor-pointer rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
-					>
-						{allSelected ? 'Deselect All' : 'Select All'}
-					</button>
-					{#if selectedPages.length > 0}
-						<span class="font-semibold text-indigo-600">
-							{selectedPages.length} selected
-						</span>
-					{:else}
-						<span class="text-slate-400">Drag pages to reorder or click thumbnails to select</span>
-					{/if}
-				</div>
-
-				<div class="flex flex-wrap items-center gap-1.5 text-xs">
-					<button
-						type="button"
-						disabled={isExporting || pages.length === 0}
-						onclick={() => rotateTargetPages(-90)}
-						class="cursor-pointer rounded-md border border-slate-200 px-2.5 py-1 font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
-					>
-						↺ Rotate {selectedPages.length > 0 ? 'Selected' : 'All'}
-					</button>
-					<button
-						type="button"
-						disabled={isExporting || pages.length === 0}
-						onclick={() => rotateTargetPages(90)}
-						class="cursor-pointer rounded-md border border-slate-200 px-2.5 py-1 font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"
-					>
-						↻ Rotate {selectedPages.length > 0 ? 'Selected' : 'All'}
-					</button>
-					{#if selectedPages.length > 0}
-						<button
-							type="button"
-							disabled={isExporting}
-							onclick={removeSelectedPages}
-							class="cursor-pointer rounded-md border border-red-200 bg-red-50 px-2.5 py-1 font-medium text-red-700 transition hover:bg-red-100 disabled:opacity-40"
-						>
-							Delete ({selectedPages.length})
-						</button>
-					{/if}
-				</div>
-			</div>
-
-			<!-- Page Thumbnail Grid -->
-			<PageGrid
-				{pages}
-				disabled={isExporting}
-				onreorder={handleReorder}
-				onrotate={handleRotatePage}
-				ontoggleSelect={handleToggleSelect}
-				onremove={handleRemovePage}
-			/>
 		</div>
 	{/if}
 </div>
@@ -1277,7 +1723,7 @@
 			tabindex="-1"
 			aria-label="Cancel navigation"
 			onclick={cancelLeave}
-			class="cursor-pointer fixed inset-0 bg-slate-900/50 backdrop-blur-sm"
+			class="fixed inset-0 cursor-pointer bg-slate-900/50 backdrop-blur-sm"
 		></button>
 
 		<div
