@@ -82,7 +82,7 @@
 
 	let exportTab = $state<ExportTab>('merge');
 	let showSourceList = $state(true);
-	let imageSettingsOpen = $state(true);
+	let imageSettingsOpen = $state(false);
 	let enhancePanelOpen = $state(false);
 	let gridDensity = $state<GridDensity>('normal');
 
@@ -879,7 +879,7 @@
 		customRanges = '';
 		rangeDirty = false;
 		showSourceList = true;
-		imageSettingsOpen = true;
+		imageSettingsOpen = false;
 		enhancePanelOpen = false;
 		previewPageId = null;
 		showInsertBlankModal = false;
