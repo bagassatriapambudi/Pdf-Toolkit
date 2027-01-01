@@ -13,7 +13,7 @@
 	const developer = {
 		description:
 			'Most of the code in the project you see here was written by AI, my role was limited to auditing the generated code, spotting mistakes, fixing errors, debugging and ensuring that the code functions as intended according to the initial requirements.',
-		ctaText: 'See me more here ↓',
+		ctaText: 'See me more here',
 		avatarUrl: avatar,
 		websiteUrl: 'https://bagassatriapambudi.github.io/'
 	};
@@ -23,15 +23,15 @@
 			name: 'pdf-lib',
 			role: 'Client-Side PDF Manipulation',
 			description:
-				'Creates and modifies PDF documents purely in JavaScript, powering page merging, extraction, splitting, deletion, rotation, reordering, and image embedding inside a Web Worker.',
+				'Creates and modifies PDF documents purely in JavaScript, powering page merging, extraction, splitting, deletion, rotation, reordering, blank pages, page numbers, watermarks, metadata, and image embedding inside a Web Worker.',
 			license: 'MIT',
 			url: 'https://www.npmjs.com/package/pdf-lib'
 		},
 		{
 			name: 'pdfjs-dist',
-			role: 'PDF Thumbnail Renderer',
+			role: 'PDF Thumbnail & Zoom Renderer',
 			description:
-				'Mozilla’s PDF.js library bundled with its local worker in static/ to render crisp page thumbnails directly onto HTML5 canvas without external CDN requests.',
+				"Mozilla's PDF.js library bundled with its local worker in static/ to render crisp thumbnails and on-demand high-resolution page previews directly onto HTML5 canvas without external CDN requests.",
 			license: 'Apache-2.0',
 			url: 'https://www.npmjs.com/package/pdfjs-dist'
 		},
@@ -84,42 +84,49 @@
 			<div class="rounded-lg border border-slate-100 bg-slate-50/80 p-4">
 				<h3 class="text-sm font-semibold text-slate-900">100% Private &amp; Zero Uploads</h3>
 				<p class="mt-1 text-xs leading-relaxed text-slate-600">
-					The PDF.js worker is bundled locally in <code>static/</code>, so thumbnails, image
-					conversion, merging, and splitting happen offline with no external servers.
+					The PDF.js worker is self-hosted in <code>static/</code> and resolves relative to your
+					app base path, so thumbnails, previews, image conversion, merging, and splitting work
+					without external servers.
 				</p>
 			</div>
 
 			<div class="rounded-lg border border-slate-100 bg-slate-50/80 p-4">
 				<h3 class="text-sm font-semibold text-slate-900">Non-Blocking Web Worker Engine</h3>
 				<p class="mt-1 text-xs leading-relaxed text-slate-600">
-					Heavy PDF assembly, image embedding, and ZIP packaging run in a background Web Worker,
-					keeping drag-and-drop interactions responsive.
+					Heavy PDF assembly, enhancements, and ZIP packaging run in a background Web Worker with
+					cooperative export cancellation—keeping the interface responsive and your files intact.
 				</p>
 			</div>
 
 			<div class="rounded-lg border border-slate-100 bg-slate-50/80 p-4">
-				<h3 class="text-sm font-semibold text-slate-900">Visual Merge &amp; Organize</h3>
+				<h3 class="text-sm font-semibold text-slate-900">Advanced Page Organization</h3>
 				<p class="mt-1 text-xs leading-relaxed text-slate-600">
-					Combine multiple PDFs and images in one workspace, drag pages to reorder, rotate pages
-					individually or in bulk, and remove unwanted pages before exporting.
+					Drag to reorder, duplicate pages, insert blank separator pages, reverse order, sort by
+					filename, rotate individually or in bulk, select Odd/Even/Invert/Shift+Click ranges, zoom
+					any page up to 1400px, and step through 25 levels of Undo/Redo.
 				</p>
 			</div>
 
 			<div class="rounded-lg border border-slate-100 bg-slate-50/80 p-4">
-				<h3 class="text-sm font-semibold text-slate-900">Flexible Split to ZIP</h3>
+				<h3 class="text-sm font-semibold text-slate-900">Flexible Split &amp; Export</h3>
 				<p class="mt-1 text-xs leading-relaxed text-slate-600">
 					Extract selected pages as a PDF, burst every page into individual files, split every N
-					pages, or export custom ranges into a single ZIP archive.
+					pages, or use custom ranges with quick Odd, Even, and Half &amp; Half presets bundled into
+					a single ZIP archive.
 				</p>
 			</div>
 
 			<div class="rounded-lg border border-slate-100 bg-slate-50/80 p-4 sm:col-span-2">
-				<h3 class="text-sm font-semibold text-slate-900">Image to PDF &amp; Smart Compression</h3>
+				<h3 class="text-sm font-semibold text-slate-900">
+					Enhancements &amp; Smart Image Conversion
+				</h3>
 				<p class="mt-1 text-xs leading-relaxed text-slate-600">
-					Supports JPG, PNG, WebP, AVIF, GIF, and BMP with automatic EXIF orientation fixes. Choose
-					A4, Letter, or Fit-to-Image sizing, orientation, margins, Contain/Cover fit, and toggle
-					between Original quality or Compact JPEG compression (max 1600px) with live size
-					estimates.
+					Add rotation-aware <strong>page numbers</strong>, customizable text
+					<strong>watermarks</strong>, and <strong>PDF metadata</strong> on export. For images
+					(JPG, PNG, WebP, AVIF, GIF, BMP), choose A4, Letter, or Fit-to-Image sizing, orientation,
+					margins, Contain/Cover fit, optional <strong>Grayscale (B&amp;W)</strong>, and quality
+					presets (Original, Compact 1600px, or Small/Email 1200px) with automatic EXIF orientation
+					fixes.
 				</p>
 			</div>
 		</div>
@@ -173,11 +180,9 @@
 				<p class="text-sm leading-relaxed text-slate-600">
 					{developer.description}
 				</p>
-
 				<p class="mt-3 text-xs font-medium text-slate-500">
 					{developer.ctaText}
 				</p>
-
 				<div class="mt-2.5 flex flex-wrap justify-center gap-2.5 sm:justify-start">
 					<a
 						href={developer.websiteUrl}

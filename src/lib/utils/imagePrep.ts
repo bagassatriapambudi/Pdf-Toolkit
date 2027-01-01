@@ -1,11 +1,13 @@
 /**
  * Client-side image preprocessor for Image-to-PDF conversion.
  * Normalizes EXIF orientation, converts non-JPEG/PNG formats via canvas,
- * builds an optional Compact JPEG version, and renders lightweight thumbnails.
+ * builds an optional Compact JPEG version, renders thumbnails, and supports
+ * on-demand Small / Grayscale re-encoding during export.
  */
-import type { SupportedImageMime } from '../types/pdf';
 
-const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp|avif|gif|bmp)$/i;
+import type { ImageQualityMode, SupportedImageMime } from '../types/pdf';
+
+const IMAGE_EXTENSIONS = /\.(jpg|jpeg|png|webp|avif|gif|bmp)$/i;
 
 export function isImageFile(file: File): boolean {
 	return file.type.startsWith('image/') || IMAGE_EXTENSIONS.test(file.name);
@@ -28,12 +30,22 @@ export interface PrepareImageOptions {
 	compactQuality?: number;
 }
 
+export interface EncodedImageVariant {
+	mimeType: SupportedImageMime;
+	buffer: ArrayBuffer;
+}
+
 interface DecodedImage {
 	width: number;
 	height: number;
 	draw: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
 	release: () => void;
 }
+
+export const COMPACT_MAX_DIM = 1600;
+export const COMPACT_QUALITY = 0.8;
+export const SMALL_MAX_DIM = 1200;
+export const SMALL_QUALITY = 0.65;
 
 /** Detects JPEG or PNG strictly from magic bytes so misnamed files do not crash pdf-lib. */
 function detectNativeImageMime(buffer: ArrayBuffer): SupportedImageMime | null {
@@ -83,6 +95,8 @@ function readJpegExifOrientation(buffer: ArrayBuffer): number {
 
 			if (isExif) {
 				const tiffStart = offset + 8;
+				if (tiffStart + 8 > view.byteLength) return 1;
+
 				const endianTag = view.getUint16(tiffStart, false);
 				const littleEndian = endianTag === 0x4949;
 				if (!littleEndian && endianTag !== 0x4d4d) return 1;
@@ -96,7 +110,8 @@ function readJpegExifOrientation(buffer: ArrayBuffer): number {
 					const entryOffset = dirStart + 2 + i * 12;
 					if (entryOffset + 12 > view.byteLength) break;
 					if (view.getUint16(entryOffset, littleEndian) === 0x0112) {
-						return view.getUint16(entryOffset + 8, littleEndian);
+						const value = view.getUint16(entryOffset + 8, littleEndian);
+						return value >= 1 && value <= 8 ? value : 1;
 					}
 				}
 				return 1;
@@ -114,17 +129,17 @@ function canvasToBlob(
 	preferredType: 'image/jpeg' | 'image/png' | 'image/webp',
 	quality: number
 ): Promise<Blob> {
-	return new Promise((resolve, reject) => {
+	return new Promise((resolveBlob, reject) => {
 		canvas.toBlob(
 			(blob) => {
 				if (blob) {
-					resolve(blob);
+					resolveBlob(blob);
 					return;
 				}
 				if (preferredType === 'image/webp') {
 					canvas.toBlob(
 						(fallbackBlob) => {
-							if (fallbackBlob) resolve(fallbackBlob);
+							if (fallbackBlob) resolveBlob(fallbackBlob);
 							else reject(new Error('Failed to encode image thumbnail.'));
 						},
 						'image/jpeg',
@@ -151,18 +166,19 @@ async function decodeImage(file: File): Promise<DecodedImage> {
 				release: () => bitmap.close()
 			};
 		} catch {
-			// Fallback to HTMLImageElement if createImageBitmap rejects this format or option
+			// Fall back to HTMLImageElement if createImageBitmap rejects this format or option
 		}
 	}
 
 	const url = URL.createObjectURL(file);
 	try {
-		const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+		const img = await new Promise<HTMLImageElement>((resolveImg, reject) => {
 			const el = new Image();
-			el.onload = () => resolve(el);
+			el.onload = () => resolveImg(el);
 			el.onerror = () => reject(new Error(`Could not decode image "${file.name}".`));
 			el.src = url;
 		});
+
 		return {
 			width: img.naturalWidth,
 			height: img.naturalHeight,
@@ -175,12 +191,25 @@ async function decodeImage(file: File): Promise<DecodedImage> {
 	}
 }
 
+function applyGrayscale(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+	const imgData = ctx.getImageData(0, 0, width, height);
+	const data = imgData.data;
+	for (let i = 0; i < data.length; i += 4) {
+		const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+		data[i] = lum;
+		data[i + 1] = lum;
+		data[i + 2] = lum;
+	}
+	ctx.putImageData(imgData, 0, 0);
+}
+
 async function renderCanvasBlob(
 	decoded: DecodedImage,
 	maxDim: number | null,
 	mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
 	quality: number,
-	fillWhite: boolean
+	fillWhite: boolean,
+	grayscale = false
 ): Promise<Blob> {
 	const maxSide = Math.max(decoded.width, decoded.height, 1);
 	const scale = maxDim !== null && maxSide > maxDim ? maxDim / maxSide : 1;
@@ -196,13 +225,14 @@ async function renderCanvasBlob(
 		if (!ctx) {
 			throw new Error('Unable to acquire 2D canvas context.');
 		}
-
 		if (fillWhite) {
 			ctx.fillStyle = '#ffffff';
 			ctx.fillRect(0, 0, width, height);
 		}
-
 		decoded.draw(ctx, width, height);
+		if (grayscale) {
+			applyGrayscale(ctx, width, height);
+		}
 		return await canvasToBlob(canvas, mimeType, quality);
 	} finally {
 		// Release backing memory promptly when processing many high-MP photos
@@ -219,11 +249,16 @@ export async function prepareImageForPdf(
 	file: File,
 	options: PrepareImageOptions = {}
 ): Promise<PreparedImage> {
-	const { thumbnailMaxDim = 280, compactMaxDim = 1600, compactQuality = 0.8 } = options;
+	const {
+		thumbnailMaxDim = 280,
+		compactMaxDim = COMPACT_MAX_DIM,
+		compactQuality = COMPACT_QUALITY
+	} = options;
 
 	const rawBuffer = await file.arrayBuffer();
 	const detectedMime = detectNativeImageMime(rawBuffer);
-	const exifOrientation = detectedMime === 'image/jpeg' ? readJpegExifOrientation(rawBuffer) : 1;
+	const exifOrientation =
+		detectedMime === 'image/jpeg' ? readJpegExifOrientation(rawBuffer) : 1;
 	const decoded = await decodeImage(file);
 
 	try {
@@ -235,7 +270,10 @@ export async function prepareImageForPdf(
 		let mimeType: SupportedImageMime;
 
 		// Preserve raw bytes untouched when the image is already PDF-safe and properly oriented
-		if ((detectedMime === 'image/jpeg' && exifOrientation === 1) || detectedMime === 'image/png') {
+		if (
+			(detectedMime === 'image/jpeg' && exifOrientation === 1) ||
+			detectedMime === 'image/png'
+		) {
 			originalBuffer = rawBuffer;
 			mimeType = detectedMime;
 		} else if (detectedMime === 'image/jpeg') {
@@ -244,7 +282,7 @@ export async function prepareImageForPdf(
 			originalBuffer = await uprightBlob.arrayBuffer();
 			mimeType = 'image/jpeg';
 		} else {
-			// Convert WebP, AVIF, GIF, or BMP to PNG to preserve transparency losslessly
+			// Convert WebP, AVIF, GIF (first frame), or BMP to PNG to preserve transparency losslessly
 			const pngBlob = await renderCanvasBlob(decoded, null, 'image/png', 1, false);
 			originalBuffer = await pngBlob.arrayBuffer();
 			mimeType = 'image/png';
@@ -260,7 +298,6 @@ export async function prepareImageForPdf(
 		);
 		const compactCandidate = await compactBlob.arrayBuffer();
 		const isCompactSmaller = compactCandidate.byteLength < originalBuffer.byteLength;
-
 		const compactBuffer = isCompactSmaller ? compactCandidate : null;
 		const compactSize = isCompactSmaller ? compactCandidate.byteLength : originalBuffer.byteLength;
 
@@ -277,6 +314,60 @@ export async function prepareImageForPdf(
 			compactBuffer,
 			compactSize,
 			thumbnailUrl
+		};
+	} finally {
+		decoded.release();
+	}
+}
+
+/**
+ * Re-encodes an image on demand directly from its File handle when Small / Email quality
+ * or Grayscale conversion is selected at export time.
+ */
+export async function encodeImageVariant(
+	file: File,
+	quality: ImageQualityMode,
+	grayscale: boolean
+): Promise<EncodedImageVariant> {
+	const rawBuffer = await file.arrayBuffer();
+	const detectedMime = detectNativeImageMime(rawBuffer);
+	const decoded = await decodeImage(file);
+
+	try {
+		if (decoded.width <= 0 || decoded.height <= 0) {
+			throw new Error(`Image "${file.name}" has invalid dimensions.`);
+		}
+
+		if (quality === 'original') {
+			const isPng = detectedMime !== 'image/jpeg';
+			const targetMime: SupportedImageMime = isPng ? 'image/png' : 'image/jpeg';
+			const blob = await renderCanvasBlob(
+				decoded,
+				null,
+				targetMime,
+				isPng ? 1 : 0.92,
+				!isPng,
+				grayscale
+			);
+			return {
+				mimeType: targetMime,
+				buffer: await blob.arrayBuffer()
+			};
+		}
+
+		const maxDim = quality === 'small' ? SMALL_MAX_DIM : COMPACT_MAX_DIM;
+		const jpegQuality = quality === 'small' ? SMALL_QUALITY : COMPACT_QUALITY;
+		const blob = await renderCanvasBlob(
+			decoded,
+			maxDim,
+			'image/jpeg',
+			jpegQuality,
+			true,
+			grayscale
+		);
+		return {
+			mimeType: 'image/jpeg',
+			buffer: await blob.arrayBuffer()
 		};
 	} finally {
 		decoded.release();

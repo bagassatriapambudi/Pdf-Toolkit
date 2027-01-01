@@ -4,11 +4,13 @@
 	import type { LayoutProps } from './$types';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { normalizePath } from '../lib/utils/format';
 
 	let { children }: LayoutProps = $props();
 
-	let isHome = $derived(page.url.pathname === resolve('/'));
-	let isAbout = $derived(page.url.pathname === resolve('/about'));
+	let currentPath = $derived(normalizePath(page.url.pathname));
+	let isHome = $derived(currentPath === normalizePath(resolve('/')));
+	let isAbout = $derived(currentPath === normalizePath(resolve('/about')));
 </script>
 
 <svelte:head>
