@@ -69,6 +69,7 @@
 
 	let sources = $state<SourcePdfMeta[]>([]);
 	let registeredSourceIds = $state<string[]>([]);
+	let pendingIngestIds = $state<string[]>([]);
 	let pages = $state<PdfPageItem[]>([]);
 	let undoStack = $state<PdfPageItem[][]>([]);
 	let redoStack = $state<PdfPageItem[][]>([]);
@@ -123,6 +124,7 @@
 			(sources.length > 0 || pages.length > 0)
 	);
 	let hasWorkspaceData = $derived(sources.length > 0 || pages.length > 0);
+	let isReadingPages = $derived(pendingIngestIds.length > 0);
 
 	let imageSources = $derived(sources.filter((s) => s.kind === 'image'));
 	let hasImageSources = $derived(imageSources.length > 0);
@@ -362,7 +364,7 @@
 
 	function handleGlobalKeydown(e: KeyboardEvent) {
 		if (showLeaveModal || showInsertBlankModal || previewPageId !== null) return;
-		if (pages.length === 0) return;
+		if (pages.length === 0 && undoStack.length === 0 && redoStack.length === 0) return;
 
 		const target = e.target as HTMLElement | null;
 		const tagName = target?.tagName ?? '';
@@ -395,6 +397,7 @@
 		}
 
 		if (hasMod && key === 'a') {
+			if (pages.length === 0) return;
 			e.preventDefault();
 			toggleSelectAll();
 			return;
@@ -415,7 +418,7 @@
 			return;
 		}
 
-		if (!hasMod && !e.altKey && key === 'r') {
+		if (!hasMod && !e.altKey && key === 'r' && pages.length > 0) {
 			e.preventDefault();
 			rotateTargetPages(e.shiftKey ? -90 : 90);
 			return;
@@ -619,6 +622,7 @@
 
 		previewControllers.set(sourceId, controller);
 		sourceFiles.set(sourceId, file);
+		pendingIngestIds = [...pendingIngestIds, sourceId];
 
 		const newSource: SourcePdfMeta = {
 			id: sourceId,
@@ -718,6 +722,7 @@
 			}
 		} finally {
 			previewControllers.delete(sourceId);
+			pendingIngestIds = pendingIngestIds.filter((id) => id !== sourceId);
 		}
 	}
 
@@ -730,6 +735,7 @@
 
 		previewControllers.set(sourceId, controller);
 		sourceFiles.set(sourceId, file);
+		pendingIngestIds = [...pendingIngestIds, sourceId];
 
 		const newSource: SourcePdfMeta = {
 			id: sourceId,
@@ -808,6 +814,7 @@
 			}
 		} finally {
 			previewControllers.delete(sourceId);
+			pendingIngestIds = pendingIngestIds.filter((id) => id !== sourceId);
 		}
 	}
 
@@ -819,6 +826,7 @@
 		}
 
 		sourceFiles.delete(sourceId);
+		pendingIngestIds = pendingIngestIds.filter((id) => id !== sourceId);
 		revokeSourceThumbnails(sourceId);
 		scrubSourceFromHistory(sourceId);
 
@@ -869,6 +877,7 @@
 		pages = [];
 		sources = [];
 		registeredSourceIds = [];
+		pendingIngestIds = [];
 		clearHistory();
 		lastClickedIndex = -1;
 
@@ -1818,8 +1827,8 @@
 						<span class="font-mono text-slate-500">Ctrl+Z/Y</span> undo/redo
 					</p>
 
-					<!-- Initial Reading State or Page Grid -->
-					{#if pages.length === 0}
+					<!-- Initial Reading State, Empty Grid State, or Page Grid -->
+					{#if pages.length === 0 && isReadingPages}
 						<div
 							class="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 py-16 text-center"
 						>
@@ -1831,6 +1840,89 @@
 							<p class="mt-1 text-xs text-slate-500">
 								Thumbnails appear automatically as soon as your files are decoded.
 							</p>
+						</div>
+					{:else if pages.length === 0}
+						<div
+							class="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center"
+						>
+							<div
+								class="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-400"
+							>
+								<svg
+									xmlns="http://www.w3.org/2000/svg"
+									viewBox="0 0 24 24"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="1.75"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+									class="h-6 w-6"
+									aria-hidden="true"
+								>
+									<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+									<path d="M14 2v4a2 2 0 0 0 2 2h4" />
+									<path d="m9.5 12.5 5 5" />
+									<path d="m14.5 12.5-5 5" />
+								</svg>
+							</div>
+							<p class="text-sm font-semibold text-slate-800">No pages in the workspace</p>
+							<p class="mt-1 max-w-md text-xs text-slate-500">
+								{#if sources.length > 0}
+									All pages were removed from the grid, but your source file(s) remain loaded so Undo
+									still works. Restore them, insert a blank page, add more files, or clear all.
+								{:else}
+									Insert a blank page, add PDF or image files, or restore your previous pages.
+								{/if}
+							</p>
+							<div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+								{#if canUndo}
+									<button
+										type="button"
+										onclick={undo}
+										class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+									>
+										<svg
+											xmlns="http://www.w3.org/2000/svg"
+											viewBox="0 0 24 24"
+											fill="none"
+											stroke="currentColor"
+											stroke-width="2"
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											class="h-3.5 w-3.5"
+											aria-hidden="true"
+										>
+											<path d="M9 14 4 9l5-5" />
+											<path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+										</svg>
+										Undo Delete
+									</button>
+								{/if}
+								<button
+									type="button"
+									disabled={isExporting}
+									onclick={() => (showInsertBlankModal = true)}
+									class="cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									Insert Blank
+								</button>
+								<button
+									type="button"
+									disabled={isExporting}
+									onclick={() => fileInputEl?.click()}
+									class="cursor-pointer rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									Add PDF / Images
+								</button>
+								<button
+									type="button"
+									disabled={isExporting}
+									onclick={clearAll}
+									class="cursor-pointer rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									Clear All
+								</button>
+							</div>
 						</div>
 					{:else}
 						<PageGrid
